@@ -206,3 +206,9 @@ Exit 3 means a finding meets or exceeds the configured severity. Exit 2 takes pr
 - Large scans accumulate rows in memory. Automated tests and CI are not currently present.
 
 See [SECURITY.md](SECURITY.md) for responsible disclosure and [LICENSE](LICENSE) for license terms.
+
+## Slack Block Kit and report links
+
+Incoming webhooks send structured messages only; they cannot upload PDF attachments. Set `AUDIT_REPORT_URL` optionally to an existing HTTPS report portal protected by authentication and authorization. The auditor does not upload, host, or verify access controls on reports. Do not use public buckets, presigned URLs, or URLs containing credentials or tokens. The link is visible to the Slack channel. Leave it unset for local-only reports.
+
+Each report is staged privately and atomically published on success. A failed format does not prevent other formats from being attempted; `summary.json` records per-format outcomes and the CLI returns 2 on partial failure. Notifications are skipped on report failure. Webhook HTTP 429 and selected 5xx responses receive bounded retries; duplicates remain possible. Ambiguous transport failures are not retried.

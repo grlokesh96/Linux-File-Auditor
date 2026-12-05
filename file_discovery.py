@@ -8,6 +8,9 @@ import html
 import json
 import mimetypes
 import math
+import tempfile
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from contextlib import contextmanager
 import os
 import pwd
@@ -140,66 +143,135 @@ def reports(rows, errors, out, formats):
 def write_reports(rows, errors, out, formats):
     rows = [{k: display_text(v) if isinstance(v, str) else v for k,v in r.items()} for r in rows]
     summary = {level:sum(r['severity']==level for r in rows) for level in LEVELS}
-    (out/'summary.json').write_text(json.dumps({'files':len(rows),'severity':summary,'errors':errors},indent=2))
     intro = f'Files: {len(rows)} | Scan errors: {len(errors)} | '+', '.join(f'{k}: {v}' for k,v in summary.items())
-    for fmt in formats:
-        if fmt=='csv':
-            with (out/'audit.csv').open('w',newline='',encoding='utf-8') as f:
-                w=csv.writer(f); w.writerow(FIELDS); w.writerows([[safe_cell(r[k]) for k in FIELDS] for r in rows])
-        elif fmt=='html':
-            esc=lambda v:html.escape(str(v))
-            body=''.join('<tr>'+''.join(f'<td>{esc(r[k])}</td>' for k in FIELDS)+'</tr>' for r in rows)
-            (out/'audit.html').write_text('<!doctype html><meta charset="utf-8"><title>Linux File Audit</title><style>body{font:14px system-ui;margin:32px}table{border-collapse:collapse}td,th{padding:8px;border:1px solid #ccc;text-align:left}th{background:#18344b;color:white}tr:nth-child(even){background:#f1f5f9}</style><h1>Linux File Audit</h1><p>'+esc(intro)+'</p><table><thead><tr>'+''.join(f'<th>{k}</th>' for k in FIELDS)+'</tr></thead><tbody>'+body+'</tbody></table>',encoding='utf-8')
-        elif fmt=='xlsx':
-            from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill
-            from openpyxl.utils import get_column_letter
-            wb=Workbook(); ws=wb.active; ws.title='Inventory'; ws.append(FIELDS)
-            for r in rows: ws.append([safe_cell(r[k]) for k in FIELDS])
-            for c in ws[1]: c.font=Font(bold=True,color='FFFFFF'); c.fill=PatternFill('solid',fgColor='18344B')
-            ws.freeze_panes='B2'; ws.auto_filter.ref=ws.dimensions
-            for i,k in enumerate(FIELDS,1): ws.column_dimensions[get_column_letter(i)].width=60 if k in ('path','findings') else 23
-            sh=wb.create_sheet('Summary'); sh.append(['Severity','Count'])
-            for k,v in summary.items(): sh.append([k,v])
-            sh.append(['Scan errors',len(errors)]); wb.save(out/'audit.xlsx')
-        elif fmt=='docx':
-            from docx import Document
-            doc=Document(); doc.add_heading('Linux File Audit',0); doc.add_paragraph(intro)
-            for r in rows:
-                doc.add_heading(r['path'],2); doc.add_paragraph('\n'.join(f'{k}: {r[k]}' for k in FIELDS if k!='path'))
-            doc.save(out/'audit.docx')
-        elif fmt=='pdf':
-            from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
-            from reportlab.lib.styles import getSampleStyleSheet
-            styles=getSampleStyleSheet(); story=[Paragraph('Linux File Audit',styles['Title']),Paragraph(html.escape(intro),styles['Normal'])]
-            for r in rows:
-                story.extend([Spacer(1,8),Paragraph(html.escape(r['path']),styles['Heading3']),Paragraph('<br/>'.join(html.escape(f'{k}: {r[k]}') for k in FIELDS if k!='path'),styles['Normal'])])
-            SimpleDocTemplate(str(out/'audit.pdf')).build(story)
+    outcomes = {}
+    for fmt in dict.fromkeys(formats):
+        try:
+            with tempfile.TemporaryDirectory(dir=out) as tmp:
+                stage = Path(tmp)
+                write_format(rows, errors, stage, fmt, summary, intro)
+                source = stage / ('audit.' + fmt)
+                source.chmod(0o600)
+                os.replace(source, out / source.name)
+            outcomes[fmt] = 'success'
+        except Exception as exc:
+            outcomes[fmt] = 'failed: ' + type(exc).__name__
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        stage = Path(tmp) / 'summary.json'
+        stage.write_text(json.dumps({'files':len(rows),'severity':summary,'errors':errors,'reports':outcomes},indent=2), encoding='utf-8')
+        stage.chmod(0o600)
+        os.replace(stage, out / 'summary.json')
+    if any(v != 'success' for v in outcomes.values()):
+        raise RuntimeError('One or more reports failed; see summary.json')
     return summary
+
+def write_format(rows, errors, out, fmt, summary, intro):
+    if fmt=='csv':
+        with (out/'audit.csv').open('w',newline='',encoding='utf-8') as f:
+            w=csv.writer(f); w.writerow(FIELDS); w.writerows([[safe_cell(r[k]) for k in FIELDS] for r in rows])
+    elif fmt=='html':
+        esc=lambda v:html.escape(str(v))
+        body=''.join('<tr>'+''.join(f'<td>{esc(r[k])}</td>' for k in FIELDS)+'</tr>' for r in rows)
+        (out/'audit.html').write_text('<!doctype html><meta charset="utf-8"><title>Linux File Audit</title><style>body{font:14px system-ui;margin:32px}table{border-collapse:collapse}td,th{padding:8px;border:1px solid #ccc;text-align:left}th{background:#18344b;color:white}tr:nth-child(even){background:#f1f5f9}</style><h1>Linux File Audit</h1><p>'+esc(intro)+'</p><table><thead><tr>'+''.join(f'<th>{k}</th>' for k in FIELDS)+'</tr></thead><tbody>'+body+'</tbody></table>',encoding='utf-8')
+    elif fmt=='xlsx':
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        from openpyxl.utils import get_column_letter
+        wb=Workbook(); ws=wb.active; ws.title='Inventory'; ws.append(FIELDS)
+        for r in rows: ws.append([safe_cell(r[k]) for k in FIELDS])
+        for c in ws[1]: c.font=Font(bold=True,color='FFFFFF'); c.fill=PatternFill('solid',fgColor='18344B')
+        ws.freeze_panes='B2'; ws.auto_filter.ref=ws.dimensions
+        for i,k in enumerate(FIELDS,1): ws.column_dimensions[get_column_letter(i)].width=60 if k in ('path','findings') else 23
+        sh=wb.create_sheet('Summary'); sh.append(['Severity','Count'])
+        for k,v in summary.items(): sh.append([k,v])
+        sh.append(['Scan errors',len(errors)]); wb.save(out/'audit.xlsx')
+    elif fmt=='docx':
+        from docx import Document
+        doc=Document(); doc.add_heading('Linux File Audit',0); doc.add_paragraph(intro)
+        for r in rows:
+            doc.add_heading(r['path'],2); doc.add_paragraph('\n'.join(f'{k}: {r[k]}' for k in FIELDS if k!='path'))
+        doc.save(out/'audit.docx')
+    elif fmt=='pdf':
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+        from reportlab.lib.styles import getSampleStyleSheet
+        styles=getSampleStyleSheet(); story=[Paragraph('Linux File Audit',styles['Title']),Paragraph(html.escape(intro),styles['Normal'])]
+        for r in rows:
+            story.extend([Spacer(1,8),Paragraph(html.escape(r['path']),styles['Heading3']),Paragraph('<br/>'.join(html.escape(f'{k}: {r[k]}') for k in FIELDS if k!='path'),styles['Normal'])])
+        SimpleDocTemplate(str(out/'audit.pdf')).build(story)
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
+def report_link():
+    # An operator supplies an existing authenticated HTTPS report portal.
+    url = os.getenv('AUDIT_REPORT_URL')
+    if not url:
+        return None
+    p = urlparse(url)
+    if (p.scheme != 'https' or not p.hostname or p.username or p.password
+            or p.query or p.fragment or p.port not in (None, 443)
+            or any(c.isspace() or c in '<>|' for c in url)):
+        raise ValueError('AUDIT_REPORT_URL must be an HTTPS URL without credentials, query or fragment')
+    return url
+
+def slack_payload(summary, count, errors, link=None):
+    message = f'Linux file audit: {count} files; {errors} scan errors.'
+    fields = [{'type':'plain_text','text':f'{k}: {v}'} for k,v in summary.items()]
+    blocks = [
+        {'type':'header','text':{'type':'plain_text','text':'Linux Security Audit'}},
+        {'type':'section','text':{'type':'plain_text','text':message}},
+        {'type':'section','fields':fields},
+    ]
+    if link:
+        blocks.append({'type':'actions','elements':[{'type':'button','text':{'type':'plain_text','text':'Open report portal'},'url':link}]})
+    return {'text':message + ' ' + ', '.join(f'{k}: {v}' for k,v in summary.items()),'blocks':blocks}
+
+def send_webhook(url, payload):
+    req = Request(url, data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','User-Agent':'LinuxFileAudit/1.0'}, method='POST')
+    for attempt in range(3):
+        try:
+            with build_opener(NoRedirect()).open(req, timeout=15) as response:
+                if not 200 <= response.status < 300:
+                    raise RuntimeError('Unexpected webhook status')
+            return
+        except HTTPError as exc:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                raise
+            delay = exc.headers.get('Retry-After', '') if exc.headers else ''
+            time.sleep(min(30, int(delay)) if delay.isascii() and delay.isdigit() and len(delay) < 5 else 2 ** attempt)
+        except (URLError, TimeoutError):
+            # Delivery may already have happened; do not retry ambiguous failures.
+            raise
+
 def notify(summary, count, errors):
     message=f'Linux file audit: {count} files; {errors} scan errors. '+', '.join(f'{k}: {v}' for k,v in summary.items())
     failed=False
     configured=False
+    try:
+        link = report_link()
+    except ValueError:
+        print('Invalid AUDIT_REPORT_URL', file=sys.stderr)
+        return True
     for env,key,host in [('SLACK_WEBHOOK_URL','text','hooks.slack.com'),('DISCORD_WEBHOOK_URL','content','discord.com')]:
         url=os.getenv(env)
         if not url: continue
         configured=True
-        from urllib.parse import urlparse
         try:
             p=urlparse(url)
             valid = p.scheme == 'https' and p.hostname == host and p.port in (None, 443) and not (p.username or p.password or p.fragment)
         except ValueError:
             valid = False
-        if not valid: print(f'Invalid {env} endpoint',file=sys.stderr); failed=True; continue
+        if not valid:
+            print(f'Invalid {env} endpoint',file=sys.stderr)
+            failed=True
+            continue
         try:
-            req=Request(url,data=json.dumps({key:message}).encode(),headers={'Content-Type':'application/json','User-Agent':'LinuxFileAudit/1.0'},method='POST')
-            with build_opener(NoRedirect()).open(req,timeout=15) as response: pass
-        except Exception: print(f'{env} notification failed',file=sys.stderr); failed=True
+            payload = slack_payload(summary,count,errors,link) if key == 'text' else {key:message}
+            send_webhook(url,payload)
+        except Exception:
+            print(f'{env} notification failed',file=sys.stderr)
+            failed=True
     if not configured:
         print('No notification webhook configured', file=sys.stderr)
     return failed or not configured
