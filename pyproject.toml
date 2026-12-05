@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "linux-file-auditor"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["openpyxl>=3.1,<4", "python-docx>=1.1,<2", "reportlab>=4,<5"]
+
+[project.scripts]
+linux-file-auditor = "linux_file_auditor.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["linux_file_auditor*"]
+
+[tool.ruff.lint]
+select = ["F", "E9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
