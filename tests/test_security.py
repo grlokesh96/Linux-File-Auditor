@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import file_discovery as audit
+from linux_file_auditor import notifications
 
 
 class SecurityTests(unittest.TestCase):
@@ -58,7 +59,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_invalid_webhook_never_connects(self):
         with patch.dict(os.environ, {'SLACK_WEBHOOK_URL': 'https://hooks.slack.com:444/test'}, clear=True):
-            with patch.object(audit, 'build_opener') as opener:
+            with patch.object(notifications, 'build_opener') as opener:
                 self.assertTrue(audit.notify({}, 0, 0))
                 opener.assert_not_called()
 
