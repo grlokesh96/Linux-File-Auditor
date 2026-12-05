@@ -39,7 +39,7 @@ Linux-File-Auditor/
 
 ## Quick start
 
-Use Linux or WSL on Windows. Python 3.10+ is recommended; the scanner uses Linux/POSIX ownership APIs. Git and pip are required.
+Use Linux or WSL on Windows. Python 3.11+ is recommended; the scanner uses Linux/POSIX ownership APIs. Git and pip are required.
 
 <details open>
 <summary><b>1. Install prerequisites (Ubuntu/Debian)</b></summary>
@@ -219,10 +219,14 @@ bandit -r linux_file_auditor -ll
 pip-audit -r requirements.txt
 ```
 
-CI runs on Linux across Python 3.10, 3.12 and 3.14. Ruff initially gates syntax and Pyflakes checks; formatting and broader lint rules are deferred. Bandit gates medium/high severity findings. Tests use synthetic data and do not send real notifications.
+CI runs on Linux across Python 3.11, 3.12 and 3.14. Ruff initially gates syntax and Pyflakes checks; formatting and broader lint rules are deferred. Bandit gates medium/high severity findings. Tests use synthetic data and do not send real notifications.
 
 ## Slack Block Kit and report links
 
 Incoming webhooks send structured messages only; they cannot upload PDF attachments. Set `AUDIT_REPORT_URL` optionally to an existing HTTPS report portal protected by authentication and authorization. The auditor does not upload, host, or verify access controls on reports. Do not use public buckets, presigned URLs, or URLs containing credentials or tokens. The link is visible to the Slack channel. Leave it unset for local-only reports.
 
 Each report is staged privately and atomically published on success. A failed format does not prevent other formats from being attempted; `summary.json` records per-format outcomes and the CLI returns 2 on partial failure. Notifications are skipped on report failure. Webhook HTTP 429 and selected 5xx responses receive bounded retries; duplicates remain possible. Ambiguous transport failures are not retried.
+
+### Python security baseline
+
+Python 3.11 or newer is required because Pillow 13.0.0 (the security-fixed release for the reported Pillow 12.3.0 advisories) does not support Python 3.10. Upgrade the interpreter before installing dependencies. CI retains pip-audit without advisory exclusions.
