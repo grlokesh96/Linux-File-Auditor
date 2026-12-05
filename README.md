@@ -203,6 +203,20 @@ Exit 3 means a finding meets or exceeds the configured severity. Exit 2 takes pr
 - Symlinks encountered during traversal are skipped; the supplied root is resolved. Explicit roots under /proc, /sys and /dev are rejected. Other filesystems are skipped by default.
 - Reports contain sensitive paths and identities. Store them securely under the ignored reports/ directory; default audit-* directories are ignored. Output must be new and cannot traverse symlinked directory components. Use a trusted parent directory.
 - No automatic deletion or permission remediation. Findings require human review.
-- Large scans accumulate rows in memory. Automated tests and CI are not currently present.
+- Large scans accumulate rows in memory. Automated tests and CI are provided.
 
 See [SECURITY.md](SECURITY.md) for responsible disclosure and [LICENSE](LICENSE) for license terms.
+
+## Development and CI
+
+The implementation is split into `linux_file_auditor/scanner.py`, `reporting.py`, `notifications.py`, `models.py` and `cli.py`. The original script remains supported. Install the package with `python -m pip install .` for the `linux-file-auditor` command.
+
+```bash
+python -m pip install -r requirements.txt -r requirements-dev.txt
+ruff check .
+python -m pytest --cov=linux_file_auditor
+bandit -r linux_file_auditor -ll
+pip-audit -r requirements.txt
+```
+
+CI runs on Linux across Python 3.10, 3.12 and 3.14. Ruff initially gates syntax and Pyflakes checks; formatting and broader lint rules are deferred. Bandit gates medium/high severity findings. Tests use synthetic data and do not send real notifications.
