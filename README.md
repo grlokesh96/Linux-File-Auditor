@@ -137,7 +137,7 @@ python file_discovery.py "$HOME/Documents" --notify \
 unset SLACK_WEBHOOK_URL DISCORD_WEBHOOK_URL
 ```
 
-Only aggregate counts are sent, not report attachments or file paths. The code accepts HTTPS endpoints on hooks.slack.com and discord.com. Never commit webhook URLs.
+At least one valid webhook must be configured when --notify is used. Redirects are rejected. Only aggregate counts are sent, not report attachments or file paths. The code accepts HTTPS endpoints on hooks.slack.com and discord.com. Never commit webhook URLs.
 
 </details>
 
@@ -200,8 +200,8 @@ Exit 3 means a finding meets or exceeds the configured severity. Exit 2 takes pr
 - Run with least privilege; do not use sudo for routine audits.
 - Scans regular-file metadata, not file contents; sensitive-file detection is heuristic, not a secret scanner.
 - Access times may be unreliable with noatime/relatime mounts. Inactive does not mean safe to delete.
-- Symlinks encountered during traversal are skipped; the supplied root is resolved. Other filesystems are skipped by default.
-- Reports contain sensitive paths and identities. Store them securely under the ignored reports/ directory; default audit-* directories are not currently ignored by name.
+- Symlinks encountered during traversal are skipped; the supplied root is resolved. Explicit roots under /proc, /sys and /dev are rejected. Other filesystems are skipped by default.
+- Reports contain sensitive paths and identities. Store them securely under the ignored reports/ directory; default audit-* directories are ignored. Output must be new and cannot traverse symlinked directory components. Use a trusted parent directory.
 - No automatic deletion or permission remediation. Findings require human review.
 - Large scans accumulate rows in memory. Automated tests and CI are not currently present.
 

@@ -7,6 +7,8 @@ import grp
 import html
 import json
 import mimetypes
+import math
+from contextlib import contextmanager
 import os
 import pwd
 import stat
@@ -14,7 +16,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 LEVELS = ['Informational', 'Low', 'Medium', 'High', 'Critical']
 FIELDS = ['path','type','mime','size_bytes','modified_utc','age_days','access_age_days','owner','uid','group','gid','permissions','octal','severity','findings']
@@ -45,38 +47,98 @@ def inspect(path, s, args, now):
     if access >= args.stale_days and age >= args.stale_days: add('Low','Potentially inactive file')
     return dict(zip(FIELDS,[str(path),'regular',mimetypes.guess_type(str(path))[0] or 'unknown',s.st_size,datetime.fromtimestamp(s.st_mtime,timezone.utc).isoformat(),round(age,2),round(access,2),owner,s.st_uid,group,s.st_gid,stat.filemode(mode),format(stat.S_IMODE(mode),'04o'),max((x[0] for x in findings),key=LEVELS.index,default='Informational'),'; '.join(x[1] for x in findings)]))
 
+SPECIAL = tuple(Path(p) for p in ('/proc', '/sys', '/dev'))
+
+def under(path, parent):
+    return path == parent or parent in path.parents
+
 def scan(args):
     rows, errors = [], []
     root = Path(args.root).resolve(strict=True)
-    if not root.is_dir(): raise ValueError('Root must be a directory')
+    if not root.is_dir():
+        raise ValueError('Root must be a directory')
     output = Path(args.output).resolve()
+    if any(under(root, p) for p in SPECIAL) or under(root, output):
+        raise ValueError('Root is excluded or inside the output directory')
     device = root.stat().st_dev
     now = time.time()
     def excluded(p):
-        return p == output or p in (Path('/proc'),Path('/sys'),Path('/dev')) or any(fnmatch.fnmatch(str(p),pattern) for pattern in args.exclude)
-    def error(e): errors.append(str(e))
-    for base, dirs, files in os.walk(root,followlinks=False,onerror=error):
+        return under(p, output) or any(under(p, x) for x in SPECIAL) or any(
+            fnmatch.fnmatch(str(p), pattern) for pattern in args.exclude)
+    if excluded(root):
+        raise ValueError('Root matches an exclusion')
+    def error(e):
+        errors.append(str(e))
+    for base, dirs, files, fd in os.fwalk(root, follow_symlinks=False, onerror=error):
+        if not args.cross_mounts and os.fstat(fd).st_dev != device:
+            dirs[:] = []
+            continue
         for name in dirs[:]:
             p = Path(base)/name
             try:
-                s = p.lstat()
-                if excluded(p) or not stat.S_ISDIR(s.st_mode) or (not args.cross_mounts and s.st_dev != device): dirs.remove(name)
-            except OSError as e: dirs.remove(name); error(e)
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if excluded(p) or not stat.S_ISDIR(st.st_mode) or (not args.cross_mounts and st.st_dev != device):
+                    dirs.remove(name)
+            except OSError as e:
+                dirs.remove(name)
+                error(e)
         for name in files:
             p = Path(base)/name
-            if excluded(p): continue
+            if excluded(p):
+                continue
             try:
-                s = p.lstat()
-                if stat.S_ISREG(s.st_mode) and (args.cross_mounts or s.st_dev==device): rows.append(inspect(p,s,args,now))
-            except (OSError, ValueError, OverflowError) as e: error(e)
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) and (args.cross_mounts or st.st_dev == device):
+                    rows.append(inspect(p, st, args, now))
+            except (OSError, ValueError, OverflowError) as e:
+                error(e)
     return rows, errors
+
+def display_text(value):
+    # Preserve unusual Linux filenames as printable escapes across XML reports.
+    return ''.join(c if (c in '\\t\\n\\r' or 32 <= ord(c) <= 0xD7FF or
+                         0xE000 <= ord(c) <= 0xFFFD or 0x10000 <= ord(c) <= 0x10FFFF)
+                   else ascii(c)[1:-1] for c in value)
+
+@contextmanager
+def private_output(out):
+    # Open each component without following symlinks; pin the new directory
+    # via a Linux directory descriptor while report libraries write by path.
+    out = Path(os.path.abspath(out))
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in out.parts[1:-1]:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        if out == Path('/'):
+            raise ValueError('Output must be a new directory')
+        os.mkdir(out.name, 0o700, dir_fd=fd)
+        child = os.open(out.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            st = os.fstat(child)
+            if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+                raise ValueError('Unsafe output directory')
+            yield Path('/proc/self/fd') / str(child)
+        finally:
+            os.close(child)
+    finally:
+        os.close(fd)
 
 def safe_cell(v):
     if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')): return "'"+v
     return v
 
 def reports(rows, errors, out, formats):
-    out.mkdir(mode=0o700,parents=True,exist_ok=False)
+    with private_output(out) as pinned:
+        return write_reports(rows, errors, pinned, formats)
+
+def write_reports(rows, errors, out, formats):
+    rows = [{k: display_text(v) if isinstance(v, str) else v for k,v in r.items()} for r in rows]
     summary = {level:sum(r['severity']==level for r in rows) for level in LEVELS}
     (out/'summary.json').write_text(json.dumps({'files':len(rows),'severity':summary,'errors':errors},indent=2))
     intro = f'Files: {len(rows)} | Scan errors: {len(errors)} | '+', '.join(f'{k}: {v}' for k,v in summary.items())
@@ -115,24 +177,36 @@ def reports(rows, errors, out, formats):
             SimpleDocTemplate(str(out/'audit.pdf')).build(story)
     return summary
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 def notify(summary, count, errors):
     message=f'Linux file audit: {count} files; {errors} scan errors. '+', '.join(f'{k}: {v}' for k,v in summary.items())
     failed=False
+    configured=False
     for env,key,host in [('SLACK_WEBHOOK_URL','text','hooks.slack.com'),('DISCORD_WEBHOOK_URL','content','discord.com')]:
         url=os.getenv(env)
         if not url: continue
+        configured=True
         from urllib.parse import urlparse
-        p=urlparse(url)
-        if p.scheme!='https' or p.hostname!=host: print(f'Invalid {env} endpoint',file=sys.stderr); failed=True; continue
+        try:
+            p=urlparse(url)
+            valid = p.scheme == 'https' and p.hostname == host and p.port in (None, 443) and not (p.username or p.password or p.fragment)
+        except ValueError:
+            valid = False
+        if not valid: print(f'Invalid {env} endpoint',file=sys.stderr); failed=True; continue
         try:
             req=Request(url,data=json.dumps({key:message}).encode(),headers={'Content-Type':'application/json','User-Agent':'LinuxFileAudit/1.0'},method='POST')
-            with urlopen(req,timeout=15) as response: pass
+            with build_opener(NoRedirect()).open(req,timeout=15) as response: pass
         except Exception: print(f'{env} notification failed',file=sys.stderr); failed=True
-    return failed
+    if not configured:
+        print('No notification webhook configured', file=sys.stderr)
+    return failed or not configured
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('root'); p.add_argument('--output',default='audit-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')); p.add_argument('--large-mib',type=float,default=100); p.add_argument('--stale-days',type=int,default=90); p.add_argument('--exclude',action='append',default=[]); p.add_argument('--cross-mounts',action='store_true'); p.add_argument('--formats',nargs='+',choices=['html','pdf','xlsx','csv','docx'],default=['html','pdf','xlsx','csv','docx']); p.add_argument('--notify',action='store_true'); p.add_argument('--fail-on',choices=LEVELS[1:]); args=p.parse_args()
-    if args.large_mib<=0 or args.stale_days<=0: p.error('Thresholds must be positive')
+    if not math.isfinite(args.large_mib) or args.large_mib<=0 or args.stale_days<=0: p.error('Thresholds must be positive')
     os.umask(0o077)
     try:
         rows,errors=scan(args); summary=reports(rows,errors,Path(args.output),args.formats)
