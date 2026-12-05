@@ -1,0 +1,59 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Virtual environments and local configuration
+.venv/
+venv/
+env/
+ENV/
+.python-version
+.env
+.env.*
+!.env.example
+*.local
+
+# Distribution and packaging artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# IDE and OS-generated files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Generated audit reports and runtime outputs
+reports/
+output/
+outputs/
+artifacts/
+logs/
+*.log
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.docx
+audit-report*.html
+file-audit*.html
+
+# Local test and temporary files
+.tmp/
+temp/
+tmp/
